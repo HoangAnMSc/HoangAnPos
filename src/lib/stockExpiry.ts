@@ -16,6 +16,11 @@ export type ExpiryLot = {
 export type ExpiryVariantState = { variant_id: string; stock_quantity: number; lots: ExpiryLot[] };
 export type ExpiryGroup = { key: string; date: string | null; status: ExpiryStatus; quantity: number; lots: ExpiryLot[] };
 
+export function compareExpiryDates(first: string | null | undefined, second: string | null | undefined, direction: "asc" | "desc") {
+  if (!first || !second) return Number(!first) - Number(!second);
+  return direction === "asc" ? first.localeCompare(second) : second.localeCompare(first);
+}
+
 export function stockExpiryToday(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
   const part = (type: string) => parts.find((item) => item.type === type)?.value;

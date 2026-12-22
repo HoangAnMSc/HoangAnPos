@@ -1,14 +1,17 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { ArrowLeft, RefreshCw, Save } from "lucide-react";
+import { ArrowLeft, Barcode, RefreshCw, Save } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useActionNotice } from "../../contexts/ActionNoticeContext";
 import { getErrorMessage } from "../../lib/errors";
 import { isValidLoyaltyPoints } from "../../lib/loyalty";
-import { fetchProductLoyaltyPoints, saveProductLoyaltyPoints, type ProductLoyaltyPoints } from "../../services/products";
+import { getProductEan13Value } from "../../lib/productDisplay";
+import { fetchProductLoyaltyPoints, saveProductLoyaltyPoints, type LoyaltyPointsRow, type LoyaltyPointsScope } from "../../services/products";
+import { Ean13ScannerModal } from "../products/Ean13ScannerModal";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PageContainer, SearchInput, StateNotice } from "../ui/Page";
 import { Spinner } from "../ui/Spinner";
+import { InventoryProductRow } from "../warehouse/InventoryProductRow";
 
 const pageSize = 40;
 
@@ -18,12 +21,14 @@ function searchableName(value: string) {
 
 export function CustomerProductPointsPage() {
   const { showSuccess } = useActionNotice();
-  const [products, setProducts] = useState<ProductLoyaltyPoints[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [rows, setRows] = useState<Record<LoyaltyPointsScope, LoyaltyPointsRow[]>>({ product: [], variant: [] });
+  const [scope, setScope] = useState<LoyaltyPointsScope>("variant");
+  const [drafts, setDrafts] = useState<Record<LoyaltyPointsScope, Record<string, string>>>({ product: {}, variant: {} });
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
 
@@ -32,7 +37,7 @@ export function CustomerProductPointsPage() {
     setLoadError("");
     setSaveError("");
     try {
-      setProducts(await fetchProductLoyaltyPoints());
+      setRows(await fetchProductLoyaltyPoints());
     } catch (error) {
       setLoadError(getErrorMessage(error, "Không tải được điểm tích lũy của sản phẩm."));
     } finally {
@@ -42,37 +47,52 @@ export function CustomerProductPointsPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const changes = products.flatMap((product) => {
-    const value = drafts[product.id];
+  const perVariant = scope === "variant";
+  const changes = rows[scope].flatMap((row) => {
+    const value = drafts[scope][row.id]?.trim();
     if (value === undefined) return [];
-    const points = Number(value);
-    const valid = value.trim() !== "" && isValidLoyaltyPoints(points);
-    if (valid && points === product.loyalty_points_per_unit) return [];
-    return [{ product_id: product.id, points, expected_points: product.loyalty_points_per_unit, valid }];
+    const points = perVariant && value === "" ? null : Number(value);
+    const valid = points === null || (/^\d+$/.test(value) && isValidLoyaltyPoints(points));
+    if (valid && points === row.points) return [];
+    return [{ id: row.id, points, expectedPoints: row.points, valid }];
   });
-  const invalidIds = new Set(changes.filter((change) => !change.valid).map((change) => change.product_id));
+  const invalidIds = new Set(changes.filter((change) => !change.valid).map((change) => change.id));
+  const changedIds = new Set(changes.map((change) => change.id));
   const normalizedQuery = searchableName(query);
-  const filtered = products.filter((product) => searchableName(product.name).includes(normalizedQuery));
+  const filtered = rows[scope].filter((row) => !normalizedQuery ||
+    [row.name, row.variant_sku, row.sku, getProductEan13Value(row)].some((value) => value && searchableName(value).includes(normalizedQuery)));
   const lastPage = Math.max(0, Math.ceil(filtered.length / pageSize) - 1);
   const visiblePage = Math.min(page, lastPage);
   const visibleProducts = filtered.slice(visiblePage * pageSize, (visiblePage + 1) * pageSize);
   const canSave = changes.length > 0 && invalidIds.size === 0 && !loading && !loadError && !saving;
+
+  function search(value: string) {
+    setQuery(value);
+    setPage(0);
+  }
+
+  function switchScope(value: LoyaltyPointsScope) {
+    setScope(value);
+    search("");
+    setSaveError("");
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSave) return;
     setSaveError("");
     setSaving(true);
-    const updates = changes.map(({ product_id, points, expected_points }) => ({ product_id, points, expected_points }));
     try {
-      await saveProductLoyaltyPoints(updates);
-      const savedPoints = new Map(updates.map(({ product_id, points }) => [product_id, points]));
-      setProducts((current) => current.map((product) => ({
-        ...product,
-        loyalty_points_per_unit: savedPoints.get(product.id) ?? product.loyalty_points_per_unit,
-      })));
-      setDrafts({});
-      showSuccess(`Đã lưu điểm tích lũy cho ${updates.length} sản phẩm.`);
+      await saveProductLoyaltyPoints(scope, changes);
+      const savedPoints = new Map(changes.map(({ id, points }) => [id, points]));
+      setRows((current) => ({
+        product: scope === "product" ? current.product.map((row) => ({ ...row, points: savedPoints.get(row.id) ?? row.points })) : current.product,
+        variant: current.variant.map((row) => scope === "product"
+          ? { ...row, defaultPoints: savedPoints.get(row.productId) ?? row.defaultPoints }
+          : { ...row, points: savedPoints.has(row.id) ? savedPoints.get(row.id) ?? null : row.points }),
+      }));
+      setDrafts((current) => ({ ...current, [scope]: {} }));
+      showSuccess(`Đã lưu điểm tích lũy cho ${changes.length} ${perVariant ? "SKU" : "sản phẩm"}.`);
     } catch (error) {
       setSaveError(getErrorMessage(error, "Không lưu được điểm tích lũy của sản phẩm."));
     } finally {
@@ -90,7 +110,7 @@ export function CustomerProductPointsPage() {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-extrabold text-slate-950 sm:text-xl">Điểm tích lũy sản phẩm</h2>
-              <p className="mt-1 text-sm text-slate-600">Nhập số điểm được cộng cho mỗi đơn vị bán. Nhập 0 để sản phẩm không cộng điểm.</p>
+              <p className="mt-1 text-sm text-slate-600">{perVariant ? "Để trống để dùng điểm mặc định của sản phẩm. Nhập 0 để SKU không cộng điểm." : "Mức này áp dụng cho các SKU đang dùng điểm mặc định."}</p>
             </div>
             <div className="flex gap-2">
               <Button disabled={loading || saving} onClick={() => void load()} variant="secondary">
@@ -101,40 +121,60 @@ export function CustomerProductPointsPage() {
               </Button>
             </div>
           </div>
-          <SearchInput onChange={(value) => { setQuery(value); setPage(0); }} placeholder="Tìm tên sản phẩm…" value={query} />
+          <div aria-label="Cách cài điểm tích lũy" className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1" role="group">
+            {([ ["variant", "Theo biến thể"], ["product", "Mặc định theo sản phẩm"] ] as const).map(([value, label]) => (
+              <button aria-pressed={scope === value} className={`rounded-lg px-2 py-2 text-xs font-bold sm:text-sm ${scope === value ? "bg-white text-moss-800 shadow-sm" : "text-slate-600"}`} disabled={saving} key={value} onClick={() => switchScope(value)} type="button">{label}</button>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <SearchInput onChange={search} placeholder={perVariant ? "Tìm tên, biến thể, SKU hoặc EAN-13…" : "Tìm tên sản phẩm…"} value={query} />
+            {perVariant ? <Button aria-label="Quét mã EAN-13" className="h-11 w-11 shrink-0 !p-0" onClick={() => setScannerOpen(true)} title="Quét mã EAN-13" variant="secondary"><Barcode className="h-5 w-5" /></Button> : null}
+          </div>
           {saveError ? <StateNotice message={saveError} /> : null}
-          {invalidIds.size ? <StateNotice message={`${invalidIds.size} sản phẩm có điểm không hợp lệ. Nhập số nguyên từ 0 đến 2.147.483.647.`} /> : null}
+          {invalidIds.size ? <StateNotice message={`${invalidIds.size} ${perVariant ? "SKU" : "sản phẩm"} có điểm không hợp lệ. Nhập số nguyên từ 0 đến 2.147.483.647.`} /> : null}
         </header>
         {loading ? <div className="p-8"><Spinner label="Đang tải điểm sản phẩm..." /></div> : loadError ? (
           <div className="p-4"><StateNotice message={loadError} /></div>
         ) : visibleProducts.length === 0 ? (
           <p className="p-6 text-sm text-slate-600">{query.trim() ? "Không tìm thấy sản phẩm phù hợp." : "Chưa có sản phẩm."}</p>
         ) : <>
-          <div className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-3 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-600 sm:grid-cols-[minmax(0,1fr)_9rem] sm:px-5">
-            <span>Sản phẩm</span><span>Điểm mỗi đơn vị</span>
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-600 sm:px-5">
+            <span>Sản phẩm</span><span className="w-16 text-center sm:w-20">Điểm / đơn vị</span>
           </div>
           <ul className="divide-y divide-slate-100">
-            {visibleProducts.map((product) => {
-              const value = drafts[product.id] ?? String(product.loyalty_points_per_unit);
-              const edited = invalidIds.has(product.id) || Number(value) !== product.loyalty_points_per_unit;
+            {visibleProducts.map((row) => {
+              const value = drafts[scope][row.id] ?? String(row.points ?? "");
+              const edited = changedIds.has(row.id);
+              const input = (
+                <Input
+                  aria-label={`Điểm mỗi đơn vị của ${row.name}`}
+                  className="h-10 !rounded-lg px-1 py-2 text-center font-bold tabular-nums"
+                  disabled={saving}
+                  error={invalidIds.has(row.id) ? "Điểm không hợp lệ" : undefined}
+                  inputMode="numeric"
+                  onChange={(event) => {
+                    const nextValue = event.target.value;
+                    setDrafts((current) => ({ ...current, [scope]: { ...current[scope], [row.id]: nextValue } }));
+                  }}
+                  placeholder={perVariant ? String(row.defaultPoints) : undefined}
+                  value={value}
+                />
+              );
               return (
-                <li className={`grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-3 px-4 py-2.5 sm:grid-cols-[minmax(0,1fr)_9rem] sm:px-5 ${edited ? "bg-amber-50/60" : ""}`} key={product.id}>
-                  <div className="min-w-0">
-                    <p className="break-words text-sm font-bold text-slate-900">{product.name}</p>
-                    {edited ? <p className="mt-0.5 text-xs text-slate-600">Đã lưu {product.loyalty_points_per_unit.toLocaleString("vi-VN")} điểm</p> : null}
-                  </div>
-                  <Input
-                    aria-label={`Điểm mỗi đơn vị của ${product.name}`}
-                    className="h-10 px-2.5 py-2 text-right tabular-nums"
-                    disabled={saving}
-                    error={invalidIds.has(product.id) ? "Điểm không hợp lệ" : undefined}
-                    inputMode="numeric"
-                    min={0}
-                    onChange={(event) => setDrafts((current) => ({ ...current, [product.id]: event.target.value }))}
-                    step={1}
-                    type="number"
-                    value={value}
-                  />
+                <li className={`px-4 py-2.5 sm:px-5 ${edited ? "bg-amber-50/60" : ""}`} key={row.id}>
+                  {perVariant ? (
+                    <InventoryProductRow ean13={getProductEan13Value(row)} imageUrl={row.image_url} name={row.product_name ?? row.name} variantValues={row.variant_values} meta={
+                      <p className="text-xs text-slate-600">SKU {row.variant_sku} · Mặc định {row.defaultPoints.toLocaleString("vi-VN")} điểm{edited && row.points !== null ? ` · Đã lưu ${row.points.toLocaleString("vi-VN")} điểm` : ""}</p>
+                    }>{input}</InventoryProductRow>
+                  ) : (
+                    <div className="grid grid-cols-[minmax(0,1fr)_4rem] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_5rem]">
+                      <div className="min-w-0">
+                        <p className="break-words text-sm font-bold text-slate-900">{row.name}</p>
+                        {edited ? <p className="mt-0.5 text-xs text-slate-600">Đã lưu {row.points?.toLocaleString("vi-VN")} điểm</p> : null}
+                      </div>
+                      {input}
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -146,6 +186,7 @@ export function CustomerProductPointsPage() {
           </div> : null}
         </>}
       </form>
+      <Ean13ScannerModal description="Quét mã để tìm dòng nhập điểm của SKU." onClose={() => setScannerOpen(false)} onDetected={(code) => { search(code); setScannerOpen(false); }} open={scannerOpen} title="Quét biến thể" />
     </PageContainer>
   );
 }

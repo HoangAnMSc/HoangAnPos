@@ -1622,7 +1622,7 @@ export function ProductPage() {
                   <option value="inactive">Tạm ẩn</option>
                 </Select>
                 <Input
-                  label="Điểm tích lũy mỗi đơn vị"
+                  label="Điểm tích lũy mặc định mỗi đơn vị"
                   min={0}
                   onChange={(event) => setForm((current) => ({
                     ...current,

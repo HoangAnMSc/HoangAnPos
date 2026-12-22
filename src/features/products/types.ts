@@ -114,6 +114,7 @@ export type ProductVariant = {
   product_id: string;
   sku: string;
   barcode: string | null;
+  loyalty_points_per_unit?: number | null;
   base_price: number;
   compare_at_price: number | null;
   cost_price: number;

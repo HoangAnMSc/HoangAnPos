@@ -2,7 +2,7 @@ import { requireSupabaseConfig, supabase } from "../lib/supabase";
 import type { Product, ProductBatch } from "../types";
 import type { Json } from "../types/database";
 import { fetchProducts as fetchEngineProducts } from "../features/products/services/productEngine";
-import type { VariantDisplayValue } from "../features/products/types";
+import type { Product as EngineProduct, VariantDisplayValue } from "../features/products/types";
 import {
   getActiveProductModeVariants,
   formatVariantValueLabel,
@@ -10,25 +10,6 @@ import {
   getVariantDisplayValues,
 } from "../features/products/utils/variants";
 import { productEngineClient } from "../features/products/services/client";
-import { fetchAllRows } from "../lib/catalogData";
-
-export type ProductLoyaltyPoints = Pick<Product, "id" | "name" | "loyalty_points_per_unit">;
-export type ProductLoyaltyPointsUpdate = { product_id: string; points: number; expected_points: number };
-
-export async function fetchProductLoyaltyPoints(): Promise<ProductLoyaltyPoints[]> {
-  requireSupabaseConfig();
-
-  return fetchAllRows((first, last) => supabase.from("products")
-    .select("id,name,loyalty_points_per_unit", { count: "exact" })
-    .is("deleted_at", null).order("name").order("id").range(first, last));
-}
-
-export async function saveProductLoyaltyPoints(updates: ProductLoyaltyPointsUpdate[]) {
-  requireSupabaseConfig();
-
-  const { error } = await supabase.rpc("set_product_loyalty_points", { updates_input: updates });
-  if (error) throw error;
-}
 
 const missingCategoryTableMessage =
   "Cơ sở dữ liệu chưa có bảng product_categories. Hãy chạy lại supabase/schema.sql rồi thử lại.";
@@ -66,6 +47,74 @@ export type InventoryCountProduct = Pick<
   variant_values?: VariantDisplayValue[];
   variant_sku?: string;
 };
+
+export type LoyaltyPointsScope = "variant" | "product";
+export type LoyaltyPointsRow = Pick<InventoryCountProduct, "id" | "name" | "product_name" | "image_url" | "sku" | "variant_sku" | "variant_values"> & {
+  productId: string;
+  points: number | null;
+  defaultPoints: number;
+};
+export type LoyaltyPointsChange = { id: string; points: number | null; expectedPoints: number | null };
+
+function primaryProductImage(product: EngineProduct) {
+  return product.images.find((image) => image.is_primary)?.image_url ?? product.images[0]?.image_url ?? null;
+}
+
+function inventorySkuRows(product: EngineProduct) {
+  const primaryImage = primaryProductImage(product);
+  return getActiveProductModeVariants(product).map((variant) => {
+    const selectedValues = getVariantLabel(variant, product.variant_attributes);
+    return {
+      variant,
+      row: {
+        id: variant.id,
+        name: selectedValues === "Mặc định" ? product.name : `${product.name} · ${selectedValues}`,
+        product_name: product.name,
+        variant_values: getVariantDisplayValues(variant, product.variant_attributes),
+        variant_sku: variant.sku,
+        sku: variant.barcode ?? variant.sku,
+        category: product.category?.name ?? null,
+        image_url: variant.image_url ?? primaryImage,
+        is_active: product.status === "active" && variant.is_active,
+        expiry_date: null,
+      } satisfies InventoryCountProduct,
+    };
+  });
+}
+
+export async function fetchProductLoyaltyPoints(): Promise<Record<LoyaltyPointsScope, LoyaltyPointsRow[]>> {
+  const products = (await fetchEngineProducts()).sort((a, b) => a.name.localeCompare(b.name, "vi"));
+  return {
+    product: products.map((product) => ({
+      id: product.id,
+      productId: product.id,
+      name: product.name,
+      image_url: primaryProductImage(product),
+      sku: null,
+      points: product.loyalty_points_per_unit ?? 0,
+      defaultPoints: product.loyalty_points_per_unit ?? 0,
+    })),
+    variant: products.flatMap((product) => inventorySkuRows(product).map(({ row, variant }) => ({
+      ...row,
+      productId: product.id,
+      points: variant.loyalty_points_per_unit ?? null,
+      defaultPoints: product.loyalty_points_per_unit ?? 0,
+    }))),
+  };
+}
+
+export async function saveProductLoyaltyPoints(scope: LoyaltyPointsScope, changes: LoyaltyPointsChange[]) {
+  requireSupabaseConfig();
+
+  const { error } = scope === "variant"
+    ? await supabase.rpc("set_variant_loyalty_points", {
+      updates_input: changes.map(({ id, points, expectedPoints }) => ({ variant_id: id, points, expected_points: expectedPoints })),
+    })
+    : await supabase.rpc("set_product_loyalty_points", {
+      updates_input: changes.map(({ id, points, expectedPoints }) => ({ product_id: id, points, expected_points: expectedPoints })),
+    });
+  if (error) throw error;
+}
 
 export type DeleteProductResult = {
   mode: "deleted" | "soft-deleted" | "hidden";
@@ -201,6 +250,7 @@ export async function fetchProducts(engineData?: Awaited<ReturnType<typeof fetch
             price: String(variant.base_price),
             cost_price: String(variant.cost_price),
             compare_at_price: variant.compare_at_price == null ? "" : String(variant.compare_at_price),
+            loyalty_points_per_unit: String(variant.loyalty_points_per_unit ?? product.loyalty_points_per_unit ?? 0),
           },
         })),
       };
@@ -223,7 +273,7 @@ export async function fetchProducts(engineData?: Awaited<ReturnType<typeof fetch
         image_url: primary?.image_url ?? defaultVariant?.image_url ?? null,
         is_active: product.status === "active", is_reward: product.is_reward,
         reward_points_cost: product.reward_points_cost,
-        loyalty_points_per_unit: product.loyalty_points_per_unit ?? 0, attributes: attributes as Json,
+        loyalty_points_per_unit: defaultVariant?.loyalty_points_per_unit ?? product.loyalty_points_per_unit ?? 0, attributes: attributes as Json,
         deleted_at: product.deleted_at, created_at: product.created_at, updated_at: product.updated_at,
       };
     });
@@ -260,27 +310,7 @@ export async function fetchInventoryCountProducts(): Promise<InventoryCountProdu
 
   try {
     const products = await fetchEngineProducts();
-    return products.flatMap((product) => {
-      const primaryImage = product.images.find((image) => image.is_primary)?.image_url
-        ?? product.images[0]?.image_url
-        ?? null;
-      return getActiveProductModeVariants(product).map((variant) => {
-        const selectedValues = getVariantLabel(variant, product.variant_attributes);
-        const variantSuffix = selectedValues === "Mặc định" ? "" : selectedValues;
-        return {
-          id: variant.id,
-          name: variantSuffix ? `${product.name} · ${variantSuffix}` : product.name,
-          product_name: product.name,
-          variant_values: getVariantDisplayValues(variant, product.variant_attributes),
-          variant_sku: variant.sku,
-          sku: variant.barcode ?? variant.sku,
-          category: product.category?.name ?? null,
-          image_url: variant.image_url ?? primaryImage,
-          is_active: product.status === "active" && variant.is_active,
-          expiry_date: null,
-        };
-      });
-    });
+    return products.flatMap((product) => inventorySkuRows(product).map(({ row }) => row));
   } catch (engineError) {
     if (!(engineError instanceof Error) || !/product_types|product_variant|schema cache|does not exist/i.test(engineError.message)) throw engineError;
   }

@@ -10,7 +10,10 @@ const sqlFile = async (name) => (await readFile(new URL(`../supabase/${name}`, i
 
 test("HSD groups same dates across receipts and handles business-day boundaries without losing unknown dates", async () => {
   const bundle = await build({ entryPoints: ["src/lib/stockExpiry.ts"], bundle: true, write: false, format: "esm", platform: "node" });
-  const { stockExpiryToday, expiryStatus, expiryDaysLeft, groupStockExpiry, summarizeStockExpiry } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
+  const { compareExpiryDates, stockExpiryToday, expiryStatus, expiryDaysLeft, groupStockExpiry, summarizeStockExpiry } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
+  const dates = [null, "2027-01-09", "2026-12-28", "2026-12-09"];
+  assert.deepEqual([...dates].sort((a, b) => compareExpiryDates(a, b, "asc")), ["2026-12-09", "2026-12-28", "2027-01-09", null]);
+  assert.deepEqual([...dates].sort((a, b) => compareExpiryDates(a, b, "desc")), ["2027-01-09", "2026-12-28", "2026-12-09", null]);
   assert.equal(stockExpiryToday(new Date("2026-10-19T17:00:00Z")), "2026-10-20");
   assert.equal(expiryDaysLeft("2028-03-01", "2028-02-28"), 2);
   assert.equal(expiryStatus("2026-12-09", true, 30, "2026-12-10"), "expired");

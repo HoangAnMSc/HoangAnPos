@@ -103,7 +103,7 @@ test("large catalog preserves every SKU barcode through POS mapping, refresh and
   const { createEan13 } = await loadSource("src/lib/productDisplay.ts");
   const products = Array.from({ length: 1001 }, (_, index) => ({
     id: `product-${String(index).padStart(4, "0")}`, name: `Product ${index}`, slug: `p-${index}`,
-    status: "active", deleted_at: null, created_at: "2026-01-01", product_type_id: null, category_id: null,
+    status: "active", deleted_at: null, created_at: "2026-01-01", product_type_id: null, category_id: null, loyalty_points_per_unit: 4,
   }));
   const multiId = products.at(-1).id;
   const variants = [
@@ -115,6 +115,7 @@ test("large catalog preserves every SKU barcode through POS mapping, refresh and
       id: `variant-${String(index).padStart(4, "0")}`, product_id: multiId, sku: `V-${index}`,
       barcode: createEan13(String(index + 1000)), is_default: false, is_active: index !== 1003,
       base_price: 200 + index, cost_price: 70, stock_quantity: index === 1002 ? 0 : 3,
+      loyalty_points_per_unit: index === 1004 ? 9 : index === 1002 ? 0 : null,
     })),
   ];
   const target = variants.at(-1);
@@ -153,6 +154,9 @@ test("large catalog preserves every SKU barcode through POS mapping, refresh and
     assert.equal(match.variant.id, target.id);
     assert.equal(match.variant.key, target.id);
     assert.equal(match.variant.linked_values.price, String(target.base_price));
+    assert.equal(match.variant.linked_values.loyalty_points_per_unit, "9");
+    assert.equal(index.get(variants.at(-3).barcode).variant.linked_values.loyalty_points_per_unit, "0");
+    assert.equal(index.get(variants.at(-4).barcode).variant.linked_values.loyalty_points_per_unit, "4");
     assert.equal(match.variant.image_url, tables.product_images[0].image_url);
     assert.equal(match.variant.stock, 3);
     assert.deepEqual(match.variant.values, { size: target.sku });

@@ -16,12 +16,13 @@ import { getProductModeVariants, getVariantDisplayValues, getVariantLabel } from
 import { formatIntegerInput, normalizeIntegerInput } from "../lib/format";
 import { isValidEan13, normalizeEan13Input } from "../lib/productDisplay";
 import { createStockConversionRequestId as createRequestId, getStockConversionProductImage } from "../lib/stockConversions";
-import { expiryDateLabel, expiryDaysLeft, expiryRowColors, expiryStatusLabels, expiryStatusOrder, stockExpiryToday, summarizeStockExpiry, type ExpiryGroup, type ExpiryLot, type ExpiryStatus, type ExpiryVariantState } from "../lib/stockExpiry";
+import { compareExpiryDates, expiryDateLabel, expiryDaysLeft, expiryRowColors, expiryStatusLabels, expiryStatusOrder, stockExpiryToday, summarizeStockExpiry, type ExpiryGroup, type ExpiryLot, type ExpiryStatus, type ExpiryVariantState } from "../lib/stockExpiry";
 import { clearStockExpiry, fetchStockExpiry, prepareStockExpiry, saveStockExpirySettings, setStockExpiry, type StockExpirySettings } from "../services/stockExpiry";
 
 type Props = { open: boolean; onClose: () => void };
 type Row = { product: Product; variant: ProductVariant; stock: number; undatedQuantity: number } & ReturnType<typeof summarizeStockExpiry>;
 type ExpiryFilter = Exclude<ExpiryStatus, "pending" | "untracked"> | "all" | "undated";
+type ExpirySort = "status" | "asc" | "desc";
 type AllocationForm = {
   product: Product;
   variant: ProductVariant;
@@ -71,6 +72,7 @@ export function StockExpiryPage({ open, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [filter, setFilter] = useState<ExpiryFilter>("all");
+  const [expirySort, setExpirySort] = useState<ExpirySort>("status");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState<AllocationForm | null>(null);
@@ -103,7 +105,7 @@ export function StockExpiryPage({ open, onClose }: Props) {
     else {
       generation.current += 1;
       setForm(null); setSelectedId(null); setSettingsOpen(false); setScannerOpen(false);
-      setQuery(""); setFilter("all"); setCategory("all"); setFiltersOpen(false); setActionError(""); clearRequests.current.clear();
+      setQuery(""); setFilter("all"); setCategory("all"); setExpirySort("status"); setFiltersOpen(false); setActionError(""); clearRequests.current.clear();
     }
   }, [canView, load, open]);
   useEffect(() => {
@@ -128,9 +130,10 @@ export function StockExpiryPage({ open, onClose }: Props) {
   const categoryRows = rows.filter(({ product, variant }) => (category === "all" || (product.category?.id ?? product.product_type?.id ?? "uncategorized") === category)
     && (!normalizedQuery || [product.name, product.category?.name, product.product_type?.name, variant.barcode, variant.sku, getVariantLabel(variant, product.variant_attributes)].some((value) => value?.toLocaleLowerCase("vi").includes(normalizedQuery))));
   const visible = categoryRows.filter((row) => filter === "all" || (filter === "undated" ? row.undatedQuantity > 0 : row.status === filter));
+  if (expirySort !== "status") visible.sort((a, b) => compareExpiryDates(a.dated[0]?.date, b.dated[0]?.date, expirySort));
   const undatedCount = rows.filter((row) => row.undatedQuantity > 0).length;
   const selected = rows.find((row) => row.variant.id === selectedId);
-  const activeFilters = Number(category !== "all") + Number(filter !== "all" && filter !== "undated");
+  const activeFilters = Number(category !== "all") + Number(filter !== "all" && filter !== "undated") + Number(expirySort !== "status");
   const allocated = form?.parts.reduce((sum, part) => sum + Number(part.quantity || 0), 0) ?? 0;
   const canSaveAllocation = canView && (form?.originalDate ? canEdit : canAdd);
   const allocationValid = Boolean(form && allocated > 0 && allocated <= form.quantity && form.parts.every((part) => part.date && Number.isSafeInteger(Number(part.quantity)) && Number(part.quantity) > 0));
@@ -220,11 +223,18 @@ export function StockExpiryPage({ open, onClose }: Props) {
           <Button aria-label="Quét EAN-13" className="h-10 w-10 shrink-0 !p-0" disabled={saving} onClick={() => setScannerOpen(true)} title="Quét EAN-13" variant="secondary"><Barcode aria-hidden="true" className="h-5 w-5" /></Button>
           <Button aria-expanded={filtersOpen} aria-label="Bộ lọc HSD" className={`relative h-10 w-10 shrink-0 !p-0 sm:!hidden ${activeFilters ? "!bg-moss-50 !text-moss-800" : ""}`} onClick={() => setFiltersOpen((value) => !value)} title="Bộ lọc HSD" variant="secondary"><SlidersHorizontal aria-hidden="true" className="h-4 w-4" />{activeFilters ? <span className="absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full bg-moss-700 text-[9px] text-white">{activeFilters}</span> : null}</Button>
         </div>
-        <div className={`${filtersOpen ? "grid" : "hidden"} grid-cols-2 gap-2 sm:grid`}>
+        <div className={`${filtersOpen ? "grid" : "hidden"} grid-cols-2 gap-2 sm:grid sm:grid-cols-3`}>
           <Select aria-label="Lọc danh mục" onChange={(event) => setCategory(event.target.value)} value={category}><option value="all">Tất cả danh mục</option>{categories.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Select>
           <Select aria-label="Lọc HSD" onChange={(event) => setFilter(event.target.value as ExpiryFilter)} value={filter}><option value="all">Tất cả HSD</option>{(["expired", "warning", "valid"] as const).map((status) => <option key={status} value={status}>{expiryStatusLabels[status]}</option>)}<option value="undated">Chưa có HSD</option></Select>
+          <div className="col-span-2 sm:col-span-1">
+            <Select aria-label="Sắp xếp theo HSD gần nhất" onChange={(event) => setExpirySort(event.target.value as ExpirySort)} value={expirySort}>
+              <option value="status">Sắp xếp theo trạng thái</option>
+              <option value="asc">HSD tăng dần</option>
+              <option value="desc">HSD giảm dần</option>
+            </Select>
+          </div>
         </div>
-        {activeFilters ? <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-500"><span>{visible.length} SKU phù hợp</span><button className="text-moss-700 underline" onClick={() => { setCategory("all"); setFilter("all"); }} type="button">Bỏ bộ lọc</button></div> : null}
+        {activeFilters ? <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-500"><span>{visible.length} SKU phù hợp</span><button className="text-moss-700 underline" onClick={() => { setCategory("all"); setFilter("all"); setExpirySort("status"); }} type="button">Bỏ bộ lọc</button></div> : null}
         {!selected && actionError ? <p className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700" role="alert">{actionError}</p> : null}
       </div>
       <div className="space-y-2 bg-slate-50/50 p-3 sm:p-4">

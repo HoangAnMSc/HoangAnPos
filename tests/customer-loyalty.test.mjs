@@ -70,8 +70,10 @@ test("product points, late invoice linking, and reversals run together in Postgr
     const schema = await readSql("schema.sql");
     const migration = await readSql("migrations/202612220002_product_loyalty_points.sql");
     const bulkMigration = await readSql("migrations/202612220003_bulk_product_loyalty_points.sql");
+    const variantMigration = await readSql("migrations/202612220004_variant_loyalty_points.sql");
     assert.ok(schema.includes(migration));
     assert.ok(schema.includes(bulkMigration));
+    assert.ok(schema.includes(variantMigration));
     await db.exec(schema.slice(0, schema.lastIndexOf(migration)));
     for (const id of [admin, editor, reader]) await query("insert into auth.users(id,email) values($1,$2)", [id, `${id}@test.invalid`]);
     await db.exec(`insert into public.app_roles(name,code,permissions) values
@@ -90,6 +92,7 @@ test("product points, late invoice linking, and reversals run together in Postgr
     await db.exec("commit; reset role");
     await db.exec(migration); await db.exec(migration);
     await db.exec(bulkMigration); await db.exec(bulkMigration);
+    await db.exec(variantMigration); await db.exec(variantMigration);
     assert.equal(await points(), 21);
     assert.deepEqual(await one("select points_earned,loyalty_points_available from public.orders where id=$1", [originalMemberInvoice.id]), {
       points_earned: 1, loyalty_points_available: null,
@@ -164,6 +167,33 @@ test("product points, late invoice linking, and reversals run together in Postgr
       await setPoints();
       for (const change of changes) assert.equal(await productPoints(change.product_id), change.points);
       assert.equal((await sale([item(regular, 1)], customer)).points_earned, await productPoints(regular.id));
+    }));
+
+    await t.test("SKU overrides earn independently, support explicit zero and inheritance, and preserve invoice snapshots", () => scenario(async () => {
+      const first = regular.variants[0];
+      const second = { ...first, id: randomUUID(), sku: "SECOND-SKU", is_default: false };
+      const configuredProduct = { ...regular, loyalty_points_per_unit: 3, variants: [first, second] };
+      await saveProduct(configuredProduct);
+      const setSkuPoints = (updates) => query("select public.set_variant_loyalty_points($1::jsonb)", [JSON.stringify(updates)]);
+      const update = (variant, points, expected_points = null) => ({ variant_id: variant.id, points, expected_points });
+      const both = [update(first, 7), update(second, 0)];
+      await actor(editor);
+      await rejected(() => setSkuPoints(both), /không có quyền sửa điểm/);
+      await actor(admin);
+      await setSkuPoints(both);
+      await setSkuPoints(both);
+      await rejected(() => setSkuPoints([update(first, 8)]), /vừa thay đổi/);
+      await saveProduct(configuredProduct);
+
+      const lines = [{ variant_id: first.id, quantity: 2 }, { variant_id: second.id, quantity: 3 }];
+      const memberOrder = await sale(lines, customer);
+      assert.equal(memberOrder.points_earned, 14);
+      const anonymousOrder = await sale(lines);
+      assert.equal(anonymousOrder.loyalty_points_available, 14);
+      await setSkuPoints([update(first, 9, 7), update(second, null, 0)]);
+      assert.equal((await sale(lines, customer)).points_earned, 27);
+      assert.equal((await link(anonymousOrder.id, otherCustomer)).points, 14);
+      assert.equal((await link(legacyInvoice.id, otherCustomer)).points, 32, "A pre-snapshot invoice uses the current SKU rate");
     }));
   } finally {
     await db.close();

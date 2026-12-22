@@ -199,6 +199,7 @@ function applyVariantProductData(
     import_date: linked.import_date ?? product.import_date,
     name: linked.name ?? product.name,
     price: numeric("price", product.price),
+    loyalty_points_per_unit: numeric("loyalty_points_per_unit", product.loyalty_points_per_unit),
     reward_points_cost: numeric(
       "reward_points_cost",
       product.reward_points_cost,

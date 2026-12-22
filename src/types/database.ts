@@ -848,6 +848,10 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      set_variant_loyalty_points: {
+        Args: { updates_input: Json };
+        Returns: undefined;
+      };
       set_product_loyalty_points: {
         Args: { updates_input: Json };
         Returns: undefined;
