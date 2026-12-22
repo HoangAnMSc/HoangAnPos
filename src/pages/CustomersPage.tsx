@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import {
   ChevronRight,
   Edit3,
@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Badge } from "../components/ui/Badge";
 import { CustomerForm } from "../components/customers/CustomerForm";
+import { CustomerOrderLinkModal } from "../components/customers/CustomerOrderLinkModal";
 import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorNoticeModal, type ErrorNotice } from "../components/ui/ErrorNoticeModal";
@@ -26,12 +27,14 @@ import { useAuth } from "../contexts/AuthContext";
 import { useActionNotice } from "../contexts/ActionNoticeContext";
 import { getErrorMessage } from "../lib/errors";
 import { formatCurrency } from "../lib/format";
+import { isValidLoyaltyPoints } from "../lib/loyalty";
 import {
   createCustomer,
   deleteCustomer,
   fetchCustomerPurchaseHistory,
   fetchCustomers,
   updateCustomer,
+  updateCustomerPoints,
   type CustomerInput,
   type CustomerPurchaseHistoryOrder,
 } from "../services/customers";
@@ -62,17 +65,25 @@ export function CustomersPage() {
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null);
+  const [orderLinkOpen, setOrderLinkOpen] = useState(false);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [pointsEdit, setPointsEdit] = useState<{ original: number; value: string } | null>(null);
+  const [pointsError, setPointsError] = useState("");
+  const [savingPoints, setSavingPoints] = useState(false);
   const canCreateCustomer = canAccess("customers.create");
   const canEditCustomer = canAccess("customers.update");
   const canDeleteCustomer = canAccess("customers.delete");
   const canViewPurchaseHistory =
     canAccess("customers.purchase-history.view") || canAccess("orders");
+  const viewingCustomerId = viewingCustomer?.id;
 
   async function loadCustomers() {
     setLoading(true);
 
     try {
-      setCustomers(await fetchCustomers());
+      const nextCustomers = await fetchCustomers();
+      setCustomers(nextCustomers);
+      setViewingCustomer((current) => current ? nextCustomers.find((customer) => customer.id === current.id) ?? null : null);
     } catch (requestError) {
       setErrorNotice({
         message: getErrorMessage(requestError, "Không tải được danh sách khách hàng."),
@@ -92,7 +103,7 @@ export function CustomersPage() {
   }, [viewingCustomer?.id]);
 
   useEffect(() => {
-    if (!viewingCustomer || !canViewPurchaseHistory) {
+    if (!viewingCustomerId || !canViewPurchaseHistory) {
       setPurchaseHistory([]);
       setPurchaseHistoryError("");
       setPurchaseHistoryLoading(false);
@@ -103,7 +114,7 @@ export function CustomersPage() {
     setPurchaseHistory([]);
     setPurchaseHistoryError("");
     setPurchaseHistoryLoading(true);
-    void fetchCustomerPurchaseHistory(viewingCustomer.id)
+    void fetchCustomerPurchaseHistory(viewingCustomerId)
       .then((history) => {
         if (active) setPurchaseHistory(history);
       })
@@ -121,7 +132,39 @@ export function CustomersPage() {
     return () => {
       active = false;
     };
-  }, [canViewPurchaseHistory, viewingCustomer]);
+  }, [canViewPurchaseHistory, historyRevision, viewingCustomerId]);
+
+  function applyCustomerUpdate(customer: Customer) {
+    setCustomers((current) => current.map((item) => item.id === customer.id ? customer : item));
+    setViewingCustomer((current) => current?.id === customer.id ? customer : current);
+  }
+
+  async function savePoints(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!viewingCustomer || !pointsEdit || !canEditCustomer || savingPoints) return;
+    const points = Number(pointsEdit.value);
+    if (!pointsEdit.value.trim() || !isValidLoyaltyPoints(points)) {
+      setPointsError("Điểm phải là số nguyên từ 0 đến 2.147.483.647.");
+      return;
+    }
+    if (points === pointsEdit.original) {
+      setPointsEdit(null);
+      return;
+    }
+
+    setSavingPoints(true);
+    setPointsError("");
+    try {
+      applyCustomerUpdate(await updateCustomerPoints(viewingCustomer.id, points, pointsEdit.original));
+      setPointsEdit(null);
+      showSuccess("Đã cập nhật điểm khách hàng.");
+    } catch (requestError) {
+      setPointsError(getErrorMessage(requestError, "Không cập nhật được điểm khách hàng."));
+      void loadCustomers();
+    } finally {
+      setSavingPoints(false);
+    }
+  }
 
   function openCreateModal() {
     if (!canCreateCustomer) {
@@ -498,6 +541,10 @@ export function CustomersPage() {
               <div className="rounded-xl bg-amber-50 px-3 py-3">
                 <p className="text-[10px] font-black uppercase tracking-wide text-amber-700">Điểm hiện có</p>
                 <p className="mt-1 text-lg font-black tabular-nums text-amber-900">{(viewingCustomer.points ?? 0).toLocaleString("vi-VN")}</p>
+                {canEditCustomer ? <button className="mt-1 text-xs font-bold text-amber-800 underline" onClick={() => {
+                  setPointsError("");
+                  setPointsEdit({ original: viewingCustomer.points, value: String(viewingCustomer.points) });
+                }} type="button">Sửa điểm</button> : null}
               </div>
               <div className="rounded-xl bg-slate-100 px-3 py-3">
                 <p className="text-[10px] font-black uppercase tracking-wide text-slate-500">Mua gần nhất</p>
@@ -555,6 +602,7 @@ export function CustomersPage() {
                 <ReceiptText className="h-4 w-4 text-moss-700" />
                 <h3 className="font-black text-slate-900">Lịch sử mua hàng</h3>
                 <span className="h-px flex-1 bg-slate-200" />
+                {canEditCustomer && canViewPurchaseHistory ? <Button onClick={() => setOrderLinkOpen(true)} variant="secondary">Gắn hóa đơn cũ</Button> : null}
               </div>
               {!canViewPurchaseHistory ? (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
@@ -633,6 +681,47 @@ export function CustomersPage() {
           </div>
         ) : null}
       </Modal>
+
+      <Modal
+        footer={<>
+          <Button disabled={savingPoints} onClick={() => setPointsEdit(null)} variant="secondary">Đóng</Button>
+          <Button form="customer-points-form" isLoading={savingPoints} type="submit">Lưu điểm</Button>
+        </>}
+        onClose={() => { if (!savingPoints) setPointsEdit(null); }}
+        open={Boolean(viewingCustomer && pointsEdit && canEditCustomer)}
+        size="sm"
+        title="Sửa điểm khách hàng"
+      >
+        <form id="customer-points-form" noValidate onSubmit={savePoints}>
+          <p className="mb-3 text-sm font-semibold text-slate-700">{viewingCustomer?.name}</p>
+          <Input
+            disabled={savingPoints}
+            error={pointsError}
+            label="Số dư điểm mới"
+            min={0}
+            onChange={(event) => {
+              setPointsError("");
+              setPointsEdit((current) => current ? { ...current, value: event.target.value } : null);
+            }}
+            step={1}
+            type="number"
+            value={pointsEdit?.value ?? ""}
+          />
+        </form>
+      </Modal>
+
+      {orderLinkOpen && viewingCustomer && canEditCustomer && canViewPurchaseHistory ? (
+        <CustomerOrderLinkModal
+          customer={viewingCustomer}
+          onClose={() => setOrderLinkOpen(false)}
+          onLinked={(customer) => {
+            applyCustomerUpdate(customer);
+            setHistoryRevision((version) => version + 1);
+            setOrderLinkOpen(false);
+            showSuccess("Đã gắn hóa đơn và cập nhật điểm khách hàng.");
+          }}
+        />
+      ) : null}
 
       <Modal
         footer={

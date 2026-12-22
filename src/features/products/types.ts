@@ -148,6 +148,7 @@ export type Product = {
   description: string | null;
   status: ProductStatus;
   is_reward: boolean;
+  loyalty_points_per_unit: number;
   reward_points_cost: number;
   seo_title: string | null;
   seo_description: string | null;
@@ -182,6 +183,7 @@ export type ProductEditorInput = Pick<
   | "seo_description"
 > & {
   id?: string;
+  loyalty_points_per_unit?: number;
   specifications: Array<
     Omit<ProductSpecification, "id" | "product_id"> & { id?: string }
   >;

@@ -57,6 +57,7 @@ function toOrderError(error: unknown) {
     [/customer is required to redeem rewards/i, "Cần chọn khách hàng để đổi quà."],
     [/insufficient customer points/i, "Khách hàng không đủ điểm để đổi quà."],
     [/reward product has invalid points cost/i, "Quà chưa được cấu hình số điểm hợp lệ."],
+    [/loyalty points exceed supported balance/i, "Số điểm tích lũy vượt quá giới hạn cho phép."],
     [/insufficient stock for selected date/i, "Số lượng trong lô đã chọn không còn đủ."],
     [/insufficient stock for product/i, "Tồn kho sản phẩm không còn đủ để thanh toán."],
     [/insufficient shelf stock for selected date/i, "Tồn kho của lô đã chọn không còn đủ."],

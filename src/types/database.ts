@@ -112,6 +112,7 @@ export type Database = {
           is_active: boolean;
           is_reward: boolean;
           reward_points_cost: number;
+          loyalty_points_per_unit: number;
           attributes: Json;
           deleted_at: string | null;
           created_at: string;
@@ -133,6 +134,7 @@ export type Database = {
           is_active?: boolean;
           is_reward?: boolean;
           reward_points_cost?: number;
+          loyalty_points_per_unit?: number;
           attributes?: Json;
           deleted_at?: string | null;
           created_at?: string;
@@ -154,6 +156,7 @@ export type Database = {
           is_active?: boolean;
           is_reward?: boolean;
           reward_points_cost?: number;
+          loyalty_points_per_unit?: number;
           attributes?: Json;
           deleted_at?: string | null;
           created_at?: string;
@@ -430,6 +433,7 @@ export type Database = {
           status_before_delete: "paid" | "cancelled" | null;
           points_earned: number;
           points_redeemed: number;
+          loyalty_points_available: number | null;
           status: "paid" | "cancelled";
           created_at: string;
         };
@@ -460,6 +464,7 @@ export type Database = {
           status_before_delete?: "paid" | "cancelled" | null;
           points_earned?: number;
           points_redeemed?: number;
+          loyalty_points_available?: number | null;
           status?: "paid" | "cancelled";
           created_at?: string;
         };
@@ -490,6 +495,7 @@ export type Database = {
           status_before_delete?: "paid" | "cancelled" | null;
           points_earned?: number;
           points_redeemed?: number;
+          loyalty_points_available?: number | null;
           status?: "paid" | "cancelled";
           created_at?: string;
         };
@@ -655,7 +661,7 @@ export type Database = {
           id: number;
           order_id: string;
           actor_id: string | null;
-          event_type: "created" | "cancelled" | "printed" | "deleted";
+          event_type: "created" | "cancelled" | "printed" | "deleted" | "restored" | "customer_linked";
           reason: string | null;
           details: Json;
           created_at: string;
@@ -664,7 +670,7 @@ export type Database = {
           id?: number;
           order_id: string;
           actor_id?: string | null;
-          event_type: "created" | "cancelled" | "printed" | "deleted";
+          event_type: "created" | "cancelled" | "printed" | "deleted" | "restored" | "customer_linked";
           reason?: string | null;
           details?: Json;
           created_at?: string;
@@ -673,7 +679,7 @@ export type Database = {
           id?: number;
           order_id?: string;
           actor_id?: string | null;
-          event_type?: "created" | "cancelled" | "printed" | "deleted";
+          event_type?: "created" | "cancelled" | "printed" | "deleted" | "restored" | "customer_linked";
           reason?: string | null;
           details?: Json;
           created_at?: string;
@@ -842,6 +848,18 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      list_inventory_audit_summaries: {
+        Args: Record<string, never>;
+        Returns: Array<{ id: string; created_at: string; staff_name: string; line_count: number; status: "matched" | "mismatched" | "unknown" }>;
+      };
+      get_inventory_audit_details: {
+        Args: { audit_id_input: string };
+        Returns: Array<{ id: string; product_name: string; sku: string; counted: number; system_stock: number | null; current_stock: number | null; barcode: string | null; image_url: string | null }>;
+      };
+      link_order_to_customer: {
+        Args: { order_id_input: string; customer_id_input: string };
+        Returns: Database["public"]["Tables"]["customers"]["Row"];
+      };
       requires_cash_reconciliation: {
         Args: { user_id?: string };
         Returns: boolean;
@@ -1128,6 +1146,7 @@ export type Database = {
           status_before_delete: "paid" | "cancelled" | null;
           points_earned: number;
           points_redeemed: number;
+          loyalty_points_available: number | null;
           status: "paid" | "cancelled";
           created_at: string;
         };
@@ -1163,6 +1182,7 @@ export type Database = {
           status_before_delete: "paid" | "cancelled" | null;
           points_earned: number;
           points_redeemed: number;
+          loyalty_points_available: number | null;
           status: "paid" | "cancelled";
           created_at: string;
         };
@@ -1210,6 +1230,7 @@ export type Database = {
           status_before_delete: "paid" | "cancelled" | null;
           points_earned: number;
           points_redeemed: number;
+          loyalty_points_available: number | null;
           status: "paid" | "cancelled";
           created_at: string;
         };

@@ -203,7 +203,8 @@ export async function fetchProducts(engineData?: Awaited<ReturnType<typeof fetch
         // takes over after the customer explicitly selects that SKU.
         image_url: primary?.image_url ?? defaultVariant?.image_url ?? null,
         is_active: product.status === "active", is_reward: product.is_reward,
-        reward_points_cost: product.reward_points_cost, attributes: attributes as Json,
+        reward_points_cost: product.reward_points_cost,
+        loyalty_points_per_unit: product.loyalty_points_per_unit ?? 0, attributes: attributes as Json,
         deleted_at: product.deleted_at, created_at: product.created_at, updated_at: product.updated_at,
       };
     });

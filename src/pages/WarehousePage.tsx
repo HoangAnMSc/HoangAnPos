@@ -12,10 +12,11 @@ import { ProductThumbnail } from "../components/products/ProductThumbnail";
 import { useAuth } from "../contexts/AuthContext";
 import { useActionNotice } from "../contexts/ActionNoticeContext";
 import { useErrorNotice } from "../hooks/useErrorNotice";
-import { getInventoryAuditStatus, getInventoryDifferenceStatus, type InventoryAuditSession } from "../lib/inventoryAudits";
-import { getProductEan13Value, isValidEan13, normalizeEan13Input } from "../lib/productDisplay";
+import { getInventoryDifferenceStatus, type InventoryAuditDetail, type InventoryAuditSession } from "../lib/inventoryAudits";
+import { getErrorMessage } from "../lib/errors";
+import { getProductEan13Value } from "../lib/productDisplay";
 import type { VariantDisplayValue } from "../features/products/types";
-import { deleteInventoryAudit, fetchInventoryAudits } from "../services/inventoryAudits";
+import { deleteInventoryAudit, fetchInventoryAuditDetails, fetchInventoryAudits } from "../services/inventoryAudits";
 import { fetchProducts } from "../services/products";
 import type { Product } from "../types";
 
@@ -27,6 +28,7 @@ function differenceTone(value: number): "amber" | "green" | "red" { const status
 
 type WarehousePageProps = { mode: "products" | "audits" };
 type AuditFilter = "all" | "matched" | "mismatched";
+type AuditDetailResult = { auditId: string; lines: InventoryAuditDetail[]; error?: string };
 type WarehouseProduct = Product & { product_name?: string; variant_values?: VariantDisplayValue[]; ean13?: string };
 
 export function WarehousePage({ mode }: WarehousePageProps) {
@@ -36,6 +38,8 @@ export function WarehousePage({ mode }: WarehousePageProps) {
   const [audits, setAudits] = useState<InventoryAuditSession[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedAuditId, setSelectedAuditId] = useState("");
+  const [detailResult, setDetailResult] = useState<AuditDetailResult | null>(null);
+  const [detailAttempt, setDetailAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [auditFilter, setAuditFilter] = useState<AuditFilter>("all");
@@ -53,15 +57,26 @@ export function WarehousePage({ mode }: WarehousePageProps) {
     setLoading(true);
     try {
       if (mode === "products") setProducts(await fetchProducts());
-      else {
-        const [nextProducts, nextAudits] = await Promise.all([fetchProducts(), fetchInventoryAudits()]);
-        setProducts(nextProducts); setAudits(nextAudits);
-      }
+      else setAudits(await fetchInventoryAudits());
     } catch (requestError) {
       showErrorNotice(requestError instanceof Error ? requestError.message : "Không tải được dữ liệu kho.", mode === "products" ? "Không tải được sản phẩm" : "Không tải được lịch sử kiểm kê");
     } finally { setLoading(false); }
   }, [canViewAudits, mode, showErrorNotice]);
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (mode !== "audits" || !canViewAudits || !selectedAuditId) return;
+
+    let active = true;
+    void fetchInventoryAuditDetails(selectedAuditId)
+      .then((lines) => {
+        if (active) setDetailResult({ auditId: selectedAuditId, lines });
+      })
+      .catch((error) => {
+        if (active) setDetailResult({ auditId: selectedAuditId, lines: [], error: getErrorMessage(error, "Không tải được chi tiết phiên kiểm kê.") });
+      });
+    return () => { active = false; };
+  }, [canViewAudits, detailAttempt, mode, selectedAuditId]);
 
   const inventoryRows = useMemo<WarehouseProduct[]>(() => products.flatMap((product) => {
     const attributes = product.attributes && typeof product.attributes === "object" && !Array.isArray(product.attributes) ? product.attributes as Record<string, unknown> : {};
@@ -78,18 +93,12 @@ export function WarehousePage({ mode }: WarehousePageProps) {
     });
   }), [products]);
   const selectedAudit = audits.find((audit) => audit.id === selectedAuditId) ?? null;
-  const rowsById = useMemo(() => new Map(inventoryRows.map((row) => [row.id, row])), [inventoryRows]);
-  const comparisonRows = useMemo(() => selectedAudit?.lines.map((line) => {
-    const product = line.productId ? rowsById.get(line.productId) : undefined;
-    const systemStock = line.systemStock ?? product?.stock ?? 0;
-    const canCompare = line.systemStock !== null || Boolean(product);
-    const displayEan13 = product?.ean13 ?? (isValidEan13(line.ean13) ? normalizeEan13Input(line.ean13) : undefined);
-    return { ...line, canCompare, product, systemStock, displayEan13, difference: line.counted - systemStock };
-  }) ?? [], [rowsById, selectedAudit]);
+  const loadedDetail = detailResult?.auditId === selectedAuditId ? detailResult : null;
+  const comparisonRows = useMemo(() => loadedDetail?.lines.map((line) => {
+    const comparisonStock = line.systemStock ?? line.currentStock;
+    return { ...line, comparisonStock, canCompare: comparisonStock !== null, difference: line.counted - (comparisonStock ?? 0) };
+  }) ?? [], [loadedDetail]);
   const comparisonStats = useMemo(() => comparisonRows.reduce((stats, row) => ({ matched: stats.matched + +(row.canCompare && row.difference === 0), short: stats.short + +(row.canCompare && row.difference < 0), over: stats.over + +(row.canCompare && row.difference > 0), unknown: stats.unknown + +!row.canCompare }), { matched: 0, short: 0, over: 0, unknown: 0 }), [comparisonRows]);
-  const auditStatusById = useMemo(() => new Map(audits.map((audit) => [audit.id,
-    getInventoryAuditStatus(audit.lines, (productId) => rowsById.get(productId)?.stock),
-  ])), [audits, rowsById]);
   const dateFilteredAudits = useMemo(() => audits.filter((audit) => {
     if (!auditDate) return true;
     const date = new Date(audit.createdAt);
@@ -98,10 +107,10 @@ export function WarehousePage({ mode }: WarehousePageProps) {
   }), [auditDate, audits]);
   const auditFilterCounts = useMemo(() => ({
     all: dateFilteredAudits.length,
-    matched: dateFilteredAudits.filter((audit) => auditStatusById.get(audit.id) === "matched").length,
-    mismatched: dateFilteredAudits.filter((audit) => auditStatusById.get(audit.id) === "mismatched").length,
-  }), [auditStatusById, dateFilteredAudits]);
-  const visibleAudits = useMemo(() => dateFilteredAudits.filter((audit) => auditFilter === "all" || auditStatusById.get(audit.id) === auditFilter), [auditFilter, auditStatusById, dateFilteredAudits]);
+    matched: dateFilteredAudits.filter((audit) => audit.status === "matched").length,
+    mismatched: dateFilteredAudits.filter((audit) => audit.status === "mismatched").length,
+  }), [dateFilteredAudits]);
+  const visibleAudits = useMemo(() => dateFilteredAudits.filter((audit) => auditFilter === "all" || audit.status === auditFilter), [auditFilter, dateFilteredAudits]);
   const auditDateLabel = auditDate ? auditDate.split("-").reverse().join("/") : "Chọn ngày kiểm kê";
   const totalStock = useMemo(() => inventoryRows.reduce((sum, row) => sum + Math.max(0, row.stock), 0), [inventoryRows]);
   const categories = useMemo(() => Array.from(new Set(inventoryRows.map((product) => product.category?.trim() || "Chưa phân loại"))).sort((a, b) => a.localeCompare(b, "vi")), [inventoryRows]);
@@ -124,6 +133,16 @@ export function WarehousePage({ mode }: WarehousePageProps) {
     if (!input) return;
     if (typeof input.showPicker === "function") input.showPicker();
     else input.click();
+  }
+
+  function openAudit(auditId: string) {
+    setDetailResult(null);
+    setSelectedAuditId(auditId);
+  }
+
+  function closeAudit() {
+    setSelectedAuditId("");
+    setDetailResult(null);
   }
 
   if (mode === "audits" && !canViewAudits) return null;
@@ -174,19 +193,20 @@ export function WarehousePage({ mode }: WarehousePageProps) {
       </div>
       {loading ? <div className="p-12"><Spinner label="Đang tải lịch sử kiểm kê..." /></div> : !audits.length ? <div className="p-5"><EmptyState description="Các phiên hoàn tất sẽ xuất hiện tại đây." icon={ClipboardCheck} title="Chưa có phiên kiểm kê" /></div> : !visibleAudits.length ? <div className="p-5"><EmptyState description="Không có phiên kiểm kê thuộc trạng thái này." icon={ClipboardCheck} title="Không có kết quả" /></div> : <div className="divide-y divide-slate-100">
         {visibleAudits.map((audit) => {
-          const status = auditStatusById.get(audit.id) ?? "unknown";
+          const { status } = audit;
           const statusLabel = status === "matched" ? "Đã khớp" : status === "mismatched" ? "Có chênh lệch" : "Chưa đủ dữ liệu";
           const statusTone = status === "matched" ? "text-emerald-600" : status === "mismatched" ? "text-red-600" : "text-slate-500";
           const iconTone = status === "matched" ? "bg-emerald-50" : status === "mismatched" ? "bg-red-50" : "bg-slate-100";
-          return <button className="grid w-full grid-cols-[42px_minmax(0,1fr)_auto] items-start gap-3 px-4 py-3 text-left transition hover:bg-slate-50 sm:px-6" key={audit.id} onClick={() => setSelectedAuditId(audit.id)} type="button"><span aria-label={statusLabel} className={`grid h-10 w-10 place-items-center rounded-xl ${iconTone} ${statusTone}`}>{status === "matched" ? <CheckCircle2 className="h-5 w-5" strokeWidth={2.5} /> : <AlertCircle className="h-5 w-5" strokeWidth={2.5} />}</span><span className="min-w-0"><strong className="block text-sm leading-5 text-slate-950 [overflow-wrap:anywhere]">{dateTimeFormatter.format(new Date(audit.createdAt))}</strong><span className="mt-1 block text-xs font-semibold leading-5 text-slate-500 [overflow-wrap:anywhere]">Thực hiện bởi {audit.staffName}</span><span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs font-semibold"><span className="text-slate-500">{audit.lines.length} sản phẩm</span><span className={statusTone}>{statusLabel}</span></span></span><ChevronRight className="h-4 w-4 self-center text-slate-400" /></button>;
+          return <button className="grid w-full grid-cols-[42px_minmax(0,1fr)_auto] items-start gap-3 px-4 py-3 text-left transition hover:bg-slate-50 sm:px-6" key={audit.id} onClick={() => openAudit(audit.id)} type="button"><span aria-label={statusLabel} className={`grid h-10 w-10 place-items-center rounded-xl ${iconTone} ${statusTone}`}>{status === "matched" ? <CheckCircle2 className="h-5 w-5" strokeWidth={2.5} /> : <AlertCircle className="h-5 w-5" strokeWidth={2.5} />}</span><span className="min-w-0"><strong className="block text-sm leading-5 text-slate-950 [overflow-wrap:anywhere]">{dateTimeFormatter.format(new Date(audit.createdAt))}</strong><span className="mt-1 block text-xs font-semibold leading-5 text-slate-500 [overflow-wrap:anywhere]">Thực hiện bởi {audit.staffName}</span><span className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs font-semibold"><span className="text-slate-500">{audit.lineCount} sản phẩm</span><span className={statusTone}>{statusLabel}</span></span></span><ChevronRight className="h-4 w-4 self-center text-slate-400" /></button>;
         })}
       </div>}
     </section> : null}
 
-    <Modal bodyClassName="!p-0" footer={<div className="flex w-full justify-between gap-2"><div>{canAccess("warehouse.audit.delete") ? <Button isLoading={deleting} onClick={() => void removeAudit()} variant="danger"><Trash2 className="h-4 w-4" />Xóa phiên</Button> : null}</div><Button className={canAccess("warehouse.audit.delete") ? "" : "w-full sm:w-auto"} onClick={() => setSelectedAuditId("")} variant="secondary">Đóng</Button></div>} onClose={() => setSelectedAuditId("")} open={mode === "audits" && Boolean(selectedAudit)} size="lg" title="Chi tiết phiên kiểm kê">
+    <Modal bodyClassName="!p-0" footer={<div className="flex w-full justify-between gap-2"><div>{canAccess("warehouse.audit.delete") ? <Button isLoading={deleting} onClick={() => void removeAudit()} variant="danger"><Trash2 className="h-4 w-4" />Xóa phiên</Button> : null}</div><Button className={canAccess("warehouse.audit.delete") ? "" : "w-full sm:w-auto"} onClick={closeAudit} variant="secondary">Đóng</Button></div>} onClose={closeAudit} open={mode === "audits" && Boolean(selectedAudit)} size="lg" title="Chi tiết phiên kiểm kê">
       {selectedAudit ? <>
         <div className="sticky top-0 z-10 border-b border-slate-100 bg-white px-4 py-2.5 sm:px-6">
           <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs font-semibold leading-5 text-slate-500"><span>{auditDetailDateFormatter.format(new Date(selectedAudit.createdAt))} · {auditDetailTimeFormatter.format(new Date(selectedAudit.createdAt))}</span><span aria-hidden="true">·</span><span className="min-w-0 [overflow-wrap:break-word]">{selectedAudit.staffName}</span></div>
+          {loadedDetail && !loadedDetail.error ? <>
           <div aria-label="Tổng kết phiên kiểm kê" className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-semibold text-slate-500">{comparisonRows.length} sản phẩm</span>
             <Badge className="gap-1 !rounded-md !px-2 !py-0.5" tone="green"><strong className="tabular-nums">{comparisonStats.matched}</strong> Khớp</Badge>
@@ -195,10 +215,16 @@ export function WarehousePage({ mode }: WarehousePageProps) {
             {comparisonStats.unknown ? <Badge className="gap-1 !rounded-md !px-2 !py-0.5" tone="neutral"><strong className="tabular-nums">{comparisonStats.unknown}</strong> Không đối chiếu</Badge> : null}
           </div>
           <div aria-hidden="true" className="mt-2.5 flex items-center justify-between gap-3 text-[11px] font-bold text-slate-500"><span>Sản phẩm</span><span className="w-16 text-center sm:w-20">Trạng thái</span></div>
+          </> : null}
         </div>
-        {!comparisonRows.length ? <div className="p-5"><EmptyState description="Không có dữ liệu sản phẩm để đối chiếu phiên kiểm kê này." icon={ClipboardCheck} title="Phiên kiểm kê chưa có chi tiết" /></div> : null}
-        <div className="divide-y divide-slate-100 bg-white">{comparisonRows.map((row) => <article className="px-4 py-2.5 sm:px-6 sm:py-3" key={row.productId ?? `${selectedAudit.id}-${row.ean13}`}>
-          <InventoryProductRow ean13={row.displayEan13} imageUrl={row.product?.image_url} meta={<p className="text-[11px] font-medium leading-4 text-slate-500">Đã đếm: <span className="tabular-nums">{row.counted}</span><span className="mx-1.5">·</span><span className="inline-block">Tồn lúc kiểm: <span className="tabular-nums">{row.canCompare ? row.systemStock : "—"}</span></span></p>} name={row.product?.product_name ?? row.product?.name ?? row.productName} variantValues={row.product?.variant_values}>
+        {!loadedDetail ? <div className="p-12"><Spinner label="Đang tải chi tiết kiểm kê..." /></div> : loadedDetail.error ? (
+          <div className="flex flex-wrap items-center gap-3 p-5">
+            <p className="text-sm font-semibold text-red-700" role="alert">{loadedDetail.error}</p>
+            <Button onClick={() => { setDetailResult(null); setDetailAttempt((attempt) => attempt + 1); }} variant="secondary">Thử lại</Button>
+          </div>
+        ) : !comparisonRows.length ? <div className="p-5"><EmptyState description="Không có dữ liệu sản phẩm để đối chiếu phiên kiểm kê này." icon={ClipboardCheck} title="Phiên kiểm kê chưa có chi tiết" /></div> : null}
+        <div className="divide-y divide-slate-100 bg-white">{comparisonRows.map((row) => <article className="px-4 py-2.5 sm:px-6 sm:py-3" key={row.id}>
+          <InventoryProductRow ean13={row.ean13} imageUrl={row.imageUrl} meta={<p className="text-[11px] font-medium leading-4 text-slate-500">Đã đếm: <span className="tabular-nums">{row.counted}</span><span className="mx-1.5">·</span><span className="inline-block">{row.systemStock === null && row.currentStock !== null ? "Tồn hiện tại" : "Tồn lúc kiểm"}: <span className="tabular-nums">{row.comparisonStock ?? "—"}</span></span></p>} name={row.productName}>
             <Badge aria-label={row.canCompare ? `Trạng thái: ${differenceLabel(row.difference)}` : "Không đối chiếu"} className="min-h-9 w-full justify-center !rounded-lg !px-1.5 !py-2 text-center leading-4" tone={row.canCompare ? differenceTone(row.difference) : "neutral"}>{row.canCompare ? differenceLabel(row.difference) : "Chưa rõ"}</Badge>
           </InventoryProductRow>
         </article>)}</div>

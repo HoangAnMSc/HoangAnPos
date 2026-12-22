@@ -36,6 +36,7 @@ import { Spinner } from "../components/ui/Spinner";
 import { useAuth } from "../contexts/AuthContext";
 import { useActionNotice } from "../contexts/ActionNoticeContext";
 import { formatIntegerInput, normalizeIntegerInput } from "../lib/format";
+import { isValidLoyaltyPoints } from "../lib/loyalty";
 import { getErrorMessage } from "../lib/errors";
 import {
   readLocalDraft,
@@ -432,6 +433,7 @@ const emptyInput = (ean13: string | null = null): ProductEditorInput => ({
   category_id: null,
   is_reward: false,
   reward_points_cost: 0,
+  loyalty_points_per_unit: 0,
   seo_title: "",
   seo_description: "",
   specifications: [],
@@ -801,6 +803,11 @@ export function ProductPage() {
     }
     if (!form.name.trim() || !form.slug.trim()) {
       showProductSaveError("Tên và slug là bắt buộc.");
+      return;
+    }
+    if (form.loyalty_points_per_unit !== undefined && !isValidLoyaltyPoints(form.loyalty_points_per_unit)) {
+      showProductSaveError("Điểm tích lũy phải là số nguyên từ 0 đến 2.147.483.647.");
+      setEditorTab("general");
       return;
     }
     if (hasVariants && !form.variant_attributes.length) {
@@ -1613,6 +1620,17 @@ export function ProductPage() {
                   <option value="active">Đăng bán ngay</option>
                   <option value="inactive">Tạm ẩn</option>
                 </Select>
+                <Input
+                  label="Điểm tích lũy mỗi đơn vị"
+                  min={0}
+                  onChange={(event) => setForm((current) => ({
+                    ...current,
+                    loyalty_points_per_unit: Number(event.target.value),
+                  }))}
+                  step={1}
+                  type="number"
+                  value={form.loyalty_points_per_unit ?? products.find((product) => product.id === form.id)?.loyalty_points_per_unit ?? 0}
+                />
               </div>
 
               <div className="order-2 space-y-4">

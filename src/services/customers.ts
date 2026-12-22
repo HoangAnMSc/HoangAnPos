@@ -8,6 +8,8 @@ import {
   getRequiredTextError,
 } from "../lib/formValidation";
 import { normalizeNullableText } from "../lib/text";
+import { isValidLoyaltyPoints } from "../lib/loyalty";
+import { fetchAllRows, fetchRowsForIds, groupBy } from "../lib/catalogData";
 
 export type CustomerPurchaseHistoryItem = {
   id: string;
@@ -92,53 +94,36 @@ export async function fetchCustomerPurchaseHistory(
 ): Promise<CustomerPurchaseHistoryOrder[]> {
   requireSupabaseConfig();
 
-  const ordersResult = await productEngineClient
-    .from("orders")
-    .select("*")
-    .eq("customer_id", customerId)
-    .is("deleted_at", null)
-    .order("created_at", { ascending: false });
-  if (ordersResult.error) throw ordersResult.error;
-
-  const orders = (ordersResult.data ?? []) as Array<Record<string, unknown>>;
+  const orders = await fetchAllRows((first, last) => productEngineClient
+    .from("orders").select("*", { count: "exact" })
+    .eq("customer_id", customerId).is("deleted_at", null)
+    .order("created_at", { ascending: false }).order("id").range(first, last));
   const orderIds = orders.map((order) => String(order.id));
   if (!orderIds.length) return [];
 
-  const itemsResult = await productEngineClient
-    .from("order_items")
-    .select("*")
-    .in("order_id", orderIds);
-  if (itemsResult.error) throw itemsResult.error;
-  const items = (itemsResult.data ?? []) as Array<Record<string, unknown>>;
+  const items = await fetchRowsForIds(orderIds, (ids, first, last) => productEngineClient
+    .from("order_items").select("*", { count: "exact" }).in("order_id", ids)
+    .order("created_at").order("id").range(first, last));
   const productIds = [...new Set(items.map((item) => String(item.product_id ?? "")).filter(Boolean))];
   const variantIds = [...new Set(items.map((item) => String(item.variant_id ?? "")).filter(Boolean))];
 
-  const [imagesResult, variantsResult] = await Promise.all([
-    productIds.length
-      ? productEngineClient.from("product_images").select("*").in("product_id", productIds)
-      : Promise.resolve({ data: [], error: null }),
-    variantIds.length
-      ? productEngineClient.from("product_variants").select("*").in("id", variantIds)
-      : Promise.resolve({ data: [], error: null }),
+  const [images, variants] = await Promise.all([
+    fetchRowsForIds(productIds, (ids, first, last) => productEngineClient
+      .from("product_images").select("product_id,variant_id,image_url,is_primary", { count: "exact" })
+      .in("product_id", ids).order("sort_order").order("id").range(first, last)),
+    fetchRowsForIds(variantIds, (ids, first, last) => productEngineClient
+      .from("product_variants").select("id,sku", { count: "exact" })
+      .in("id", ids).order("id").range(first, last)),
   ]);
-  if (imagesResult.error) throw imagesResult.error;
-  if (variantsResult.error) throw variantsResult.error;
-
-  const images = (imagesResult.data ?? []) as Array<Record<string, unknown>>;
-  const variants = (variantsResult.data ?? []) as Array<Record<string, unknown>>;
+  const imagesByProduct = groupBy(images, (image) => String(image.product_id));
+  const itemsByOrder = groupBy(items, (item) => String(item.order_id));
   const variantsById = new Map(variants.map((variant) => [String(variant.id), variant]));
 
   function getItemImage(item: Record<string, unknown>) {
     const productId = String(item.product_id ?? "");
     const variantId = String(item.variant_id ?? "");
-    const exactImage = images.find(
-      (image) =>
-        String(image.product_id ?? "") === productId &&
-        String(image.variant_id ?? "") === variantId,
-    );
-    const productImages = images.filter(
-      (image) => String(image.product_id ?? "") === productId,
-    );
+    const productImages = imagesByProduct.get(productId) ?? [];
+    const exactImage = productImages.find((image) => String(image.variant_id ?? "") === variantId);
     const primaryImage =
       productImages.find((image) => image.is_primary === true) ?? productImages[0];
     return String(exactImage?.image_url ?? primaryImage?.image_url ?? "") || null;
@@ -151,8 +136,7 @@ export async function fetchCustomerPurchaseHistory(
     createdAt: String(order.created_at ?? ""),
     discount: Number(order.discount ?? 0) || 0,
     id: String(order.id),
-    items: items
-      .filter((item) => String(item.order_id) === String(order.id))
+    items: (itemsByOrder.get(String(order.id)) ?? [])
       .map((item) => {
         const variant = variantsById.get(String(item.variant_id ?? ""));
         const unitPrice = Number(item.final_price ?? item.unit_price ?? 0) || 0;
@@ -209,6 +193,45 @@ export async function updateCustomer(id: string, input: CustomerInput) {
     throw error;
   }
 
+  return data;
+}
+
+export async function updateCustomerPoints(id: string, points: number, expectedPoints: number) {
+  requireSupabaseConfig();
+  if (!isValidLoyaltyPoints(points)) throw new Error("Điểm phải là số nguyên từ 0 đến 2.147.483.647.");
+
+  const { data, error } = await supabase.from("customers")
+    .update({ points }).eq("id", id).eq("points", expectedPoints).select("*").maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("Số dư điểm đã thay đổi hoặc khách hàng không còn tồn tại. Hãy mở lại thông tin khách để cập nhật.");
+  return data;
+}
+
+export async function findOrderForCustomerLink(code: string, customerId: string) {
+  requireSupabaseConfig();
+
+  const trimmedCode = code.trim();
+  const findByCode = (value: string) => supabase.from("orders")
+    .select("id,code,created_at,total,customer_id,status,points_redeemed")
+    .eq("code", value).is("deleted_at", null).maybeSingle();
+  let { data, error } = await findByCode(trimmedCode);
+  if (!data && !error && trimmedCode !== trimmedCode.toUpperCase()) {
+    ({ data, error } = await findByCode(trimmedCode.toUpperCase()));
+  }
+  if (error) throw error;
+  if (!data) throw new Error("Không tìm thấy hóa đơn. Hãy kiểm tra lại mã hóa đơn.");
+  if (data.status !== "paid") throw new Error("Chỉ có thể gắn hóa đơn đã thanh toán.");
+  if (data.customer_id === customerId) throw new Error("Hóa đơn đã có trong lịch sử mua hàng của khách này.");
+  if (data.customer_id) throw new Error("Hóa đơn đã được gắn cho khách hàng khác.");
+  if (data.points_redeemed > 0) throw new Error("Hóa đơn đã phát sinh đổi điểm.");
+  return { id: data.id, code: data.code, createdAt: data.created_at, total: data.total };
+}
+
+export async function linkOrderToCustomer(orderId: string, customerId: string) {
+  requireSupabaseConfig();
+
+  const { data, error } = await supabase.rpc("link_order_to_customer", { order_id_input: orderId, customer_id_input: customerId });
+  if (error) throw error;
   return data;
 }
 

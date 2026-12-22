@@ -37,6 +37,7 @@ test("PostgreSQL independently enforces inventory history viewing and preserves 
       grant usage on schema auth to anon,authenticated,service_role;
       grant execute on all functions in schema auth to anon,authenticated,service_role;`);
     const schema = await readSql("schema.sql"), upgrade = await readSql("migrations/202610210001_inventory_audit_view_permission.sql");
+    const lazyHistory = await readSql("migrations/202612220001_inventory_audit_lazy_history.sql");
     assert.ok(schema.includes(upgrade.trim()), "Fresh installs include the tested history permission upgrade");
     await db.exec(schema.slice(0, schema.lastIndexOf(migrationMarker)));
     for (const [code, id] of Object.entries(ids)) await db.query("insert into auth.users(id,email) values($1,$2)", [id, `${code}@test.invalid`]);
@@ -81,12 +82,16 @@ test("PostgreSQL independently enforces inventory history viewing and preserves 
     await scenario(ids.warehouse, async () => assert.equal((await rows("select * from public.inventory_audits")).length, 1));
     const before = await state();
     await db.exec(upgrade); await db.exec(upgrade);
+    assert.ok(schema.includes(lazyHistory.trim()));
+    await db.exec(lazyHistory); await db.exec(lazyHistory);
     assert.deepEqual(await state(), before, "The repeatable upgrade changes policies without modifying data or assigned rights");
 
     for (const code of ["warehouse", "counter", "deleter", "inactive", "inactiveRole"]) {
       await t.test(`${code} cannot read sessions or line snapshots without active view permission`, () => scenario(ids[code], async () => {
         assert.deepEqual(await rows("select * from public.inventory_audits"), []);
         assert.deepEqual(await rows("select * from public.inventory_audit_lines"), []);
+        assert.deepEqual(await rows("select * from public.list_inventory_audit_summaries()"), []);
+        assert.deepEqual(await rows("select * from public.get_inventory_audit_details($1)", [auditId]), []);
       }));
     }
     for (const code of ["viewer", "admin"]) {
@@ -94,6 +99,12 @@ test("PostgreSQL independently enforces inventory history viewing and preserves 
         assert.equal((await rows("select * from public.inventory_audits"))[0].id, auditId);
         const line = (await rows("select * from public.inventory_audit_lines"))[0];
         assert.equal(line.counted, 5); assert.equal(line.system_stock, 0); assert.equal(line.variant_id, variant);
+        assert.deepEqual(await rows("select id, status, line_count from public.list_inventory_audit_summaries()"), [
+          { id: auditId, status: "mismatched", line_count: 1 },
+        ]);
+        assert.deepEqual(await rows("select counted, system_stock, current_stock, product_name from public.get_inventory_audit_details($1)", [auditId]), [
+          { counted: 5, system_stock: 0, current_stock: null, product_name: "Original product" },
+        ]);
       }));
     }
     await t.test("view permission does not allow deleting, editing, inserting or submitting audits", () => scenario(ids.viewer, async () => {
@@ -124,6 +135,22 @@ test("PostgreSQL independently enforces inventory history viewing and preserves 
       assert.deepEqual(await rows("select * from public.inventory_audit_lines"), []);
       await db.exec("set local role anon");
       await fails("select * from public.inventory_audits", [], /permission denied/i);
+      await fails("select * from public.list_inventory_audit_summaries()", [], /permission denied/i);
+    }));
+    await t.test("snapshot stock takes precedence and older sessions distinguish missing data from zero", () => scenario(ids.admin, async () => {
+      await db.exec("reset role");
+      await db.query("update public.inventory_audit_lines set counted=0 where audit_id=$1", [auditId]);
+      await db.query("update public.product_variants set stock_quantity=9 where id=$1", [variant]);
+      const unknown = (await one("insert into public.inventory_audits(created_by,staff_name) values($1,'Legacy') returning id", [ids.admin])).id;
+      await db.query("insert into public.inventory_audit_lines(audit_id, product_name, sku, counted) values($1,'Deleted product','old',1)", [unknown]);
+      const legacy = (await one("insert into public.inventory_audits(created_by,staff_name) values($1,'Legacy') returning id", [ids.admin])).id;
+      await db.query("insert into public.inventory_audit_lines(audit_id,variant_id,product_name,sku,counted) values($1,$2,'Legacy product','old',9)", [legacy, variant]);
+      await actor(ids.admin);
+      const status = new Map((await rows("select id,status from public.list_inventory_audit_summaries()")).map((audit) => [audit.id, audit.status]));
+      assert.equal(status.get(auditId), "matched");
+      assert.equal(status.get(unknown), "unknown");
+      assert.equal(status.get(legacy), "matched");
+      assert.equal((await one("select current_stock from public.get_inventory_audit_details($1)", [legacy])).current_stock, 9);
     }));
     assert.deepEqual(await state(), before);
   } finally { await db.close(); }

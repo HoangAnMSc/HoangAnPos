@@ -11,25 +11,23 @@ export type InventoryAuditLine = {
 export type InventoryAuditSession = {
   createdAt: string;
   id: string;
-  lines: InventoryAuditLine[];
+  lineCount: number;
   staffName: string;
+  status: InventoryAuditStatus;
+};
+
+export type InventoryAuditDetail = {
+  id: string;
+  counted: number;
+  productName: string;
+  ean13: string;
+  systemStock: number | null;
+  currentStock: number | null;
+  imageUrl: string | null;
 };
 
 export type InventoryDifferenceStatus = "matched" | "over" | "short";
 export type InventoryAuditStatus = "matched" | "mismatched" | "unknown";
-
-export function getInventoryAuditStatus(
-  lines: InventoryAuditLine[],
-  currentStock?: (productId: string) => number | undefined,
-): InventoryAuditStatus {
-  let hasUnknown = lines.length === 0;
-  for (const line of lines) {
-    const systemStock = line.systemStock ?? (line.productId ? currentStock?.(line.productId) : undefined);
-    if (systemStock === undefined) hasUnknown = true;
-    else if (line.counted !== systemStock) return "mismatched";
-  }
-  return hasUnknown ? "unknown" : "matched";
-}
 
 export function hasInventoryCount(value?: string) {
   return value !== undefined && value.trim() !== "";

@@ -860,7 +860,10 @@ export function PosPage() {
   const promotionDiscount = appliedPromotions.reduce((sum, promotion) => sum + promotion.discount_amount, 0);
   const total = Math.max(subtotal - promotionDiscount, 0);
   const estimatedEarnedPoints = selectedCustomer
-    ? Math.floor(total / 100000)
+    ? cart.reduce((points, item) => {
+      if (rewardsPaidWithPoints && item.product.is_reward) return points;
+      return points + (item.product.loyalty_points_per_unit ?? 0) * item.quantity;
+    }, 0)
     : 0;
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
   const availableProductCount = activeProducts.filter(
@@ -1446,7 +1449,7 @@ export function PosPage() {
       setSuccess(
         `Đã tạo hóa đơn ${order.code} với tổng tiền ${formatCurrency(order.total)}.${
           completedCustomer
-            ? ` Khách hàng được cộng ${earnedPoints} điểm${rewardsPaidWithPoints ? ` và dùng ${rewardPointsRequired} điểm đổi quà` : ""}.`
+            ? ` Khách hàng được cộng ${earnedPoints} điểm${order.points_redeemed > 0 ? ` và dùng ${order.points_redeemed} điểm đổi quà` : ""}.`
             : ""
         }`,
       );
