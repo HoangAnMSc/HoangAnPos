@@ -23,8 +23,12 @@ import type { Product } from "../types";
 const dateTimeFormatter = new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium", timeStyle: "short" });
 const auditDetailDateFormatter = new Intl.DateTimeFormat("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
 const auditDetailTimeFormatter = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
-function differenceLabel(value: number) { return value < 0 ? "Thiếu" : value > 0 ? "Thừa" : "Khớp"; }
-function differenceTone(value: number): "amber" | "green" | "red" { const status = getInventoryDifferenceStatus(value); return status === "short" ? "red" : status === "over" ? "amber" : "green"; }
+const auditRowStyles = {
+  short: { label: "Thiếu", tone: "red", row: "border-l-red-500 bg-red-50" },
+  over: { label: "Thừa", tone: "amber", row: "border-l-amber-500 bg-amber-50" },
+  matched: { label: "Khớp", tone: "green", row: "border-l-transparent" },
+  unknown: { label: "Chưa rõ", tone: "neutral", row: "border-l-transparent" },
+} as const;
 
 type WarehousePageProps = { mode: "products" | "audits" };
 type AuditFilter = "all" | "matched" | "mismatched";
@@ -223,11 +227,18 @@ export function WarehousePage({ mode }: WarehousePageProps) {
             <Button onClick={() => { setDetailResult(null); setDetailAttempt((attempt) => attempt + 1); }} variant="secondary">Thử lại</Button>
           </div>
         ) : !comparisonRows.length ? <div className="p-5"><EmptyState description="Không có dữ liệu sản phẩm để đối chiếu phiên kiểm kê này." icon={ClipboardCheck} title="Phiên kiểm kê chưa có chi tiết" /></div> : null}
-        <div className="divide-y divide-slate-100 bg-white">{comparisonRows.map((row) => <article className="px-4 py-2.5 sm:px-6 sm:py-3" key={row.id}>
-          <InventoryProductRow ean13={row.ean13} imageUrl={row.imageUrl} meta={<p className="text-[11px] font-medium leading-4 text-slate-500">Đã đếm: <span className="tabular-nums">{row.counted}</span><span className="mx-1.5">·</span><span className="inline-block">{row.systemStock === null && row.currentStock !== null ? "Tồn hiện tại" : "Tồn lúc kiểm"}: <span className="tabular-nums">{row.comparisonStock ?? "—"}</span></span></p>} name={row.productName}>
-            <Badge aria-label={row.canCompare ? `Trạng thái: ${differenceLabel(row.difference)}` : "Không đối chiếu"} className="min-h-9 w-full justify-center !rounded-lg !px-1.5 !py-2 text-center leading-4" tone={row.canCompare ? differenceTone(row.difference) : "neutral"}>{row.canCompare ? differenceLabel(row.difference) : "Chưa rõ"}</Badge>
-          </InventoryProductRow>
-        </article>)}</div>
+        <div className="divide-y divide-slate-100 bg-white">{comparisonRows.map((row) => {
+          const status = row.canCompare ? getInventoryDifferenceStatus(row.difference) : "unknown";
+          const style = auditRowStyles[status];
+          return <article className={`border-l-4 py-2.5 pl-3 pr-4 sm:py-3 sm:pl-5 sm:pr-6 ${style.row}`} key={row.id}>
+            <InventoryProductRow ean13={row.ean13} imageUrl={row.imageUrl} meta={<p className="text-[11px] font-medium leading-4 text-slate-600">Đã đếm: <span className="tabular-nums">{row.counted}</span><span className="mx-1.5">·</span><span className="inline-block">{row.systemStock === null && row.currentStock !== null ? "Tồn hiện tại" : "Tồn lúc kiểm"}: <span className="tabular-nums">{row.comparisonStock ?? "—"}</span></span></p>} name={row.productName}>
+              <Badge aria-label={row.canCompare ? `Trạng thái: ${style.label}` : "Không đối chiếu"} className="min-h-9 w-full flex-col justify-center !rounded-lg !px-1.5 !py-2 text-center leading-4 tabular-nums" tone={style.tone}>
+                {style.label}
+                {status === "short" || status === "over" ? <span>{row.difference > 0 ? `+${row.difference}` : `−${Math.abs(row.difference)}`}</span> : null}
+              </Badge>
+            </InventoryProductRow>
+          </article>;
+        })}</div>
       </> : null}
     </Modal>
     <ErrorNoticeModal notice={errorNotice} onClose={clearErrorNotice} />

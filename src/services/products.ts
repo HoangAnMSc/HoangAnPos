@@ -10,6 +10,25 @@ import {
   getVariantDisplayValues,
 } from "../features/products/utils/variants";
 import { productEngineClient } from "../features/products/services/client";
+import { fetchAllRows } from "../lib/catalogData";
+
+export type ProductLoyaltyPoints = Pick<Product, "id" | "name" | "loyalty_points_per_unit">;
+export type ProductLoyaltyPointsUpdate = { product_id: string; points: number; expected_points: number };
+
+export async function fetchProductLoyaltyPoints(): Promise<ProductLoyaltyPoints[]> {
+  requireSupabaseConfig();
+
+  return fetchAllRows((first, last) => supabase.from("products")
+    .select("id,name,loyalty_points_per_unit", { count: "exact" })
+    .is("deleted_at", null).order("name").order("id").range(first, last));
+}
+
+export async function saveProductLoyaltyPoints(updates: ProductLoyaltyPointsUpdate[]) {
+  requireSupabaseConfig();
+
+  const { error } = await supabase.rpc("set_product_loyalty_points", { updates_input: updates });
+  if (error) throw error;
+}
 
 const missingCategoryTableMessage =
   "Cơ sở dữ liệu chưa có bảng product_categories. Hãy chạy lại supabase/schema.sql rồi thử lại.";

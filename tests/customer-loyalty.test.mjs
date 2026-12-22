@@ -69,7 +69,9 @@ test("product points, late invoice linking, and reversals run together in Postgr
       grant execute on all functions in schema auth to anon,authenticated,service_role;`);
     const schema = await readSql("schema.sql");
     const migration = await readSql("migrations/202612220002_product_loyalty_points.sql");
-    assert.ok(schema.endsWith(migration));
+    const bulkMigration = await readSql("migrations/202612220003_bulk_product_loyalty_points.sql");
+    assert.ok(schema.includes(migration));
+    assert.ok(schema.includes(bulkMigration));
     await db.exec(schema.slice(0, schema.lastIndexOf(migration)));
     for (const id of [admin, editor, reader]) await query("insert into auth.users(id,email) values($1,$2)", [id, `${id}@test.invalid`]);
     await db.exec(`insert into public.app_roles(name,code,permissions) values
@@ -87,6 +89,7 @@ test("product points, late invoice linking, and reversals run together in Postgr
     legacyInvoice = await sale([item(regular, 2)]);
     await db.exec("commit; reset role");
     await db.exec(migration); await db.exec(migration);
+    await db.exec(bulkMigration); await db.exec(bulkMigration);
     assert.equal(await points(), 21);
     assert.deepEqual(await one("select points_earned,loyalty_points_available from public.orders where id=$1", [originalMemberInvoice.id]), {
       points_earned: 1, loyalty_points_available: null,
@@ -142,6 +145,25 @@ test("product points, late invoice linking, and reversals run together in Postgr
       assert.equal(anonymous.loyalty_points_available, 0);
       await saveProduct({ ...regular, loyalty_points_per_unit: 9 });
       assert.equal((await link(anonymous.id)).points, 21);
+    }));
+
+    await t.test("bulk product point edits are atomic, permission-gated and safe to retry", () => scenario(async () => {
+      const changes = [regular, reward].sort((first, second) => first.id.localeCompare(second.id))
+        .map((p, index) => ({ product_id: p.id, points: index + 3, expected_points: 0 }));
+      const setPoints = (updates = changes) => query("select public.set_product_loyalty_points($1::jsonb)", [JSON.stringify(updates)]);
+      const productPoints = async (id) => (await one("select loyalty_points_per_unit from public.products where id=$1", [id])).loyalty_points_per_unit;
+
+      await actor(editor);
+      await rejected(setPoints, /không có quyền sửa điểm/);
+      await actor(admin);
+      await rejected(() => setPoints([...changes, changes[0]]), /bị trùng/);
+      await rejected(() => setPoints([changes[0], { ...changes[1], expected_points: 1 }]), /vừa thay đổi/);
+      assert.equal(await productPoints(changes[0].product_id), 0, "A conflict rolls back earlier rows too");
+      await rejected(() => setPoints([changes[0], { ...changes[1], points: -1 }]), /số nguyên không âm/);
+      await setPoints();
+      await setPoints();
+      for (const change of changes) assert.equal(await productPoints(change.product_id), change.points);
+      assert.equal((await sale([item(regular, 1)], customer)).points_earned, await productPoints(regular.id));
     }));
   } finally {
     await db.close();

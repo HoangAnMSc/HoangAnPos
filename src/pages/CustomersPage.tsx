@@ -8,14 +8,17 @@ import {
   Phone,
   ReceiptText,
   Search,
+  Star,
   StickyNote,
   Trash2,
   UserPlus,
   UsersRound,
 } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
 import { Badge } from "../components/ui/Badge";
 import { CustomerForm } from "../components/customers/CustomerForm";
 import { CustomerOrderLinkModal } from "../components/customers/CustomerOrderLinkModal";
+import { CustomerProductPointsPage } from "../components/customers/CustomerProductPointsPage";
 import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorNoticeModal, type ErrorNotice } from "../components/ui/ErrorNoticeModal";
@@ -50,6 +53,15 @@ function formatCustomerDate(value: string, includeTime = false) {
 }
 
 export function CustomersPage() {
+  const { canAccess } = useAuth();
+  const [params] = useSearchParams();
+  const canEditProductPoints = canAccess("products.update");
+  return canEditProductPoints && params.get("tab") === "product-points"
+    ? <CustomerProductPointsPage />
+    : <CustomerList canEditProductPoints={canEditProductPoints} />;
+}
+
+function CustomerList({ canEditProductPoints }: { canEditProductPoints: boolean }) {
   const { confirmAction, showSuccess } = useActionNotice();
   const { canAccess } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -263,7 +275,7 @@ export function CustomersPage() {
   return (
     <PageContainer className="pb-28 sm:pb-6">
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft">
-        <div className="hidden items-center gap-3 p-4 sm:flex">
+        <div className={`${canEditProductPoints ? "flex" : "hidden sm:flex"} items-center gap-3 p-4`}>
           <div className="relative hidden min-w-0 flex-1 sm:block">
             <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
@@ -273,6 +285,11 @@ export function CustomersPage() {
               value={query}
             />
           </div>
+          {canEditProductPoints ? (
+            <Link className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-white px-3 text-sm font-bold text-coal ring-1 ring-coal/15 hover:bg-slate-50 sm:px-4" to="/customers?tab=product-points">
+              <Star className="h-4 w-4" /> Điểm tích lũy sản phẩm
+            </Link>
+          ) : null}
           {canCreateCustomer ? (
             <Button className="ml-auto hidden h-11 shrink-0 sm:inline-flex" onClick={openCreateModal}>
               <UserPlus className="h-4 w-4" />

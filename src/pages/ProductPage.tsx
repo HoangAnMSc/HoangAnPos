@@ -739,6 +739,7 @@ export function ProductPage() {
     draftEnabledRef.current = true;
     setForm({
       ...product,
+      loyalty_points_per_unit: undefined,
       specifications: product.specifications,
       variant_attributes: product.variant_attributes,
       variants: usesVariants

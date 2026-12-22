@@ -848,6 +848,10 @@ export type Database = {
     };
     Views: Record<string, never>;
     Functions: {
+      set_product_loyalty_points: {
+        Args: { updates_input: Json };
+        Returns: undefined;
+      };
       list_inventory_audit_summaries: {
         Args: Record<string, never>;
         Returns: Array<{ id: string; created_at: string; staff_name: string; line_count: number; status: "matched" | "mismatched" | "unknown" }>;
